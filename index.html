@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Messschieber ablesen</title>
+<!-- Simulation zur Präsentation praes-messmethoden-dichte.html (NaWi 6. Klasse). Läuft offline, auch am Handy.
+     Messschieber 0–150 mm mit Nonius 1/10 mm (10 Teile auf 19 mm) oder 1/20 mm (20 Teile auf 39 mm).
+     Modi: Zeigen (Wert sichtbar, passender Strich grün), Ablesen üben (Wert eingeben), Einstellen üben (Schieber ziehen).
+     Voreinstellung per ?nonius=10|20&modus=zeigen|ablesen|einstellen&wert=12.8 (auch über window.name). -->
+<style>
+  :root { --gruen: #a1c73a; --dunkel: #32373c; --grau: #6b6f73; --ok: #2e7d32; --falsch: #c0392b; --blau: #1f4e79; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 19px/1.35 "Noto Sans", "DejaVu Sans", system-ui, sans-serif; color: var(--dunkel); background: #fff; }
+  main { height: 100%; display: grid; grid-template-columns: 1fr 310px; gap: 12px; padding: 10px 14px; box-sizing: border-box; }
+  .bilder { display: grid; grid-template-rows: 1.2fr 1fr; gap: 8px; min-height: 0; }
+  canvas { width: 100%; height: 100%; display: block; min-height: 0; touch-action: none; }
+  .panel { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
+  .reihe { display: flex; gap: 6px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 17px; padding: 6px 10px; border: 2px solid var(--dunkel); background: #fff; border-radius: 8px; cursor: pointer; }
+  button.an { background: var(--dunkel); color: #fff; }
+  .info { background: #f2f6e6; border-left: 6px solid var(--gruen); padding: 8px 12px; border-radius: 0 6px 6px 0; min-height: 3.2em; }
+  .info.ok { border-color: var(--ok); background: #edf6ee; }
+  .info.falsch { border-color: var(--falsch); background: #fbeeec; }
+  input { font: inherit; width: 6em; padding: 4px 8px; border: 2px solid var(--dunkel); border-radius: 8px; }
+  .klein { font-size: 15px; color: var(--grau); }
+  .wert { font-size: 30px; font-weight: bold; color: var(--blau); }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(330px, 1fr) auto; height: auto; min-height: 100%; }
+    .bilder { min-height: 330px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="bilder">
+    <canvas id="ganz" aria-label="Messschieber, ganzer Schieber"></canvas>
+    <canvas id="zoom" aria-label="Vergrößerter Ausschnitt mit Nonius"></canvas>
+  </div>
+  <div class="panel">
+    <div>
+      <b>Was möchtest du tun?</b>
+      <div class="reihe">
+        <button data-modus="zeigen">Zeigen</button>
+        <button data-modus="ablesen">Ablesen üben</button>
+        <button data-modus="einstellen">Einstellen üben</button>
+      </div>
+    </div>
+    <div>
+      <b>Nonius</b>
+      <div class="reihe">
+        <button data-nonius="10">0,1 mm</button>
+        <button data-nonius="20">0,05 mm</button>
+      </div>
+    </div>
+    <div id="anzeige"><span class="klein">Messwert</span><br><span class="wert" id="wert"></span></div>
+    <div id="eingabe" hidden>
+      <label>Dein Messwert: <input id="feld" inputmode="decimal" autocomplete="off"> mm</label>
+    </div>
+    <div class="reihe">
+      <button id="pruefen" hidden>Prüfen</button>
+      <button id="neu" hidden>Neue Aufgabe</button>
+    </div>
+    <div class="info" id="info"></div>
+    <div class="klein">Ziehe den Schieber mit Maus oder Finger (oben oder in der Vergrößerung). Pfeiltasten: feiner Schritt.</div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const P = new URLSearchParams(location.search.slice(1) || window.name);
+const MAX = 150;
+let n = P.get("nonius") === "20" ? 20 : 10;           // Teilungen des Nonius
+let modus = ["zeigen", "ablesen", "einstellen"].includes(P.get("modus")) ? P.get("modus") : "zeigen";
+let wert = runde(parseFloat((P.get("wert") || "28.4").replace(",", ".")) || 28.4);
+let ziel = null, geprueft = false;
+
+const g = () => 2;                                       // Modul 2: 10er auf 19 mm, 20er auf 39 mm (wie im Arbeitsblatt)
+const teil = () => g() - 1 / n;                          // Abstand der Noniusstriche in mm
+function runde(v) { return Math.min(MAX - 1, Math.max(0, Math.round(v * n) / n)); }
+const komma = (v) => v.toFixed(n === 10 ? 1 : 2).replace(".", ",");
+const DUNKEL = "#32373c", GRUEN = "#2e7d32", BLAU = "#1f4e79";
+
+function treffer() {                                     // Nummer des Noniusstrichs, der mit dem Hauptmaßstab übereinstimmt
+  return Math.round((wert - Math.floor(wert + 1e-9)) * n) % n;
+}
+
+function vorbereiten(cv) {
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, r.width * d); cv.height = Math.max(1, r.height * d);
+  const c = cv.getContext("2d"); c.setTransform(d, 0, 0, d, 0, 0);
+  return { c, w: r.width, h: r.height };
+}
+function strich(c, x1, y1, x2, y2, farbe = DUNKEL, dicke = 1) {
+  c.strokeStyle = farbe; c.lineWidth = dicke; c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+}
+function text(c, t, x, y, groesse, farbe = DUNKEL, ausr = "center", fett = false) {
+  c.fillStyle = farbe; c.font = (fett ? "bold " : "") + groesse + "px 'Noto Sans', 'DejaVu Sans', sans-serif";
+  c.textAlign = ausr; c.textBaseline = "middle"; c.fillText(t, x, y);
+}
+function poly(c, pkte, fill) {
+  c.beginPath(); pkte.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath();
+  c.fillStyle = fill; c.fill(); c.strokeStyle = DUNKEL; c.lineWidth = 1.2; c.stroke();
+}
+
+// ---------- ganzer Messschieber ----------
+let geo = null;
+function zeichneGanz() {
+  // Strichzeichnung wie im Arbeitsblatt (_messschieber.typ): Koordinaten in mm, Schienennull bei x = 4,
+  // feste Messfläche bei x = 0, Schiene von y = 0 bis 16.
+  const { c, w, h } = vorbereiten($("ganz"));
+  c.clearRect(0, 0, w, h);
+  const ende = MAX + 22, v = wert;
+  const k = Math.min((w - 10) / (15 + ende + 14), (h - 8) / 84);
+  const ox = 5, oy = (h - 84 * k) / 2;
+  const P = (x, y) => [ox + (x + 15) * k, oy + (y + 24) * k];
+  const form = (pk, fill = "#fff") => poly(c, pk.map(([x, y]) => P(x, y)), fill);
+  const linie = (x1, y1, x2, y2, farbe = DUNKEL, dicke = 0.8) => strich(c, ...P(x1, y1), ...P(x2, y2), farbe, dicke);
+  const beschrift = (t, x, y, g, farbe = DUNKEL) => text(c, t, ...P(x, y), g, farbe);
+  const SCHIEBER = "#f3f5f7";
+  // Tiefenmaß (kommt mit dem Schieber heraus)
+  form([[ende - 5, 6.5], [ende + v, 6.5], [ende + v, 8.2], [ende + v - 3, 8.2], [ende + v - 3, 9.5], [ende - 5, 9.5]]);
+  // Schiene mit Hauptmaßstab (Zahlen in cm)
+  form([[-2, 0], [ende, 0], [ende, 16], [-2, 16]]);
+  const gz = Math.max(9, 4.4 * k);
+  for (let mm = 0; mm <= MAX; mm++) {
+    const l = mm % 10 === 0 ? 5 : mm % 5 === 0 ? 3.8 : 2.5;
+    linie(4 + mm, 16 - l, 4 + mm, 16);
+    if (mm % 10 === 0) beschrift(String(mm / 10), 4 + mm, 7, gz);
+  }
+  beschrift("cm", 4 + MAX + 7, 7, gz * 0.8);
+  // fester Kopf: Außen- und Innenmessschnabel
+  form([[-15, -5], [9, -5], [9, 0], [0, 0], [0, 58], [-3, 58], [-15, 27]]);
+  form([[0, -5], [0, -24], [1.3, -24], [2.6, -20], [4.2, -14], [6.5, -9], [9, -5]]);   // Messkante links bei x = 0
+  // Schieber
+  const platte = 8 + n * teil(), oben = Math.max(30, platte), m = v + oben / 2;
+  form([[v - 9, -5], [v + oben, -5], [v + oben, 0], [v - 9, 0]], SCHIEBER);
+  form([[m - 3, -5], [m - 3, -7], [m - 5, -7], [m - 5, -10.5], [m + 5, -10.5], [m + 5, -7], [m + 3, -7], [m + 3, -5]], SCHIEBER);
+  form([[v, -5], [v, -24], [v - 1.3, -24], [v - 2.6, -20], [v - 4.2, -14], [v - 6.5, -9], [v - 9, -5]], SCHIEBER);   // Messkante rechts bei x = v
+  form([[v, 16], [v + platte, 16], [v + platte, 24], [v, 24]], SCHIEBER);
+  const tr = treffer();
+  for (let i = 0; i <= n; i++) {
+    const x = v + 4 + i * teil(), lang = n === 10 ? i % 5 === 0 : i % 10 === 0;
+    const gruen = modus === "zeigen" && (i === tr || (tr === 0 && i === n));
+    linie(x, 16, x, 16 + (lang ? 4 : (n === 20 && i % 2 === 0 ? 3.2 : 2.6)), gruen ? GRUEN : DUNKEL, gruen ? 2 : 0.8);
+    if (n === 10 || i % 2 === 0) beschrift(String(n === 10 ? i : i / 2), x, 21.6, Math.max(8, 3.2 * k), gruen ? GRUEN : DUNKEL);
+  }
+  form([[v, 24], [v + 13, 24], [v + 1.8, 58], [v, 58]], SCHIEBER);
+  geo = { X: (mm) => P(4 + mm, 0)[0], k };
+}
+
+// ---------- Vergrößerung ----------
+let zgeo = null;
+function zeichneZoom() {
+  const { c, w, h } = vorbereiten($("zoom"));
+  c.clearRect(0, 0, w, h);
+  const breite = n === 10 ? 27 : 46;                       // sichtbarer Bereich in mm
+  const start = wert - (n === 10 ? 3 : 4), k = (w - 20) / breite;
+  const X = (mm) => 10 + (mm - start) * k;
+  const mitte = h * 0.5;
+  zgeo = { X, k, start };
+  c.fillStyle = "#fff"; c.fillRect(0, h * 0.08, w, mitte - h * 0.08);
+  c.strokeStyle = DUNKEL; c.lineWidth = 1.2; c.strokeRect(-2, h * 0.08, w + 4, mitte - h * 0.08);
+  const fs = Math.max(11, Math.min(22, h * 0.09));
+  for (let mm = Math.ceil(start); mm <= start + breite; mm++) {
+    if (mm < 0 || mm > MAX) continue;
+    const l = mm % 10 === 0 ? 0.6 : mm % 5 === 0 ? 0.45 : 0.3;
+    strich(c, X(mm), mitte - (mitte - h * 0.08) * l, X(mm), mitte, DUNKEL, 1.4);
+    if (mm % 10 === 0) text(c, String(mm / 10), X(mm), h * 0.08 + fs * 0.8, fs, DUNKEL, "center", true);
+  }
+  // Schieber mit Nonius
+  const lang = n * teil();
+  c.fillStyle = "#f3f5f7"; c.fillRect(X(wert - 1.5), mitte, (lang + 3) * k, h * 0.42);
+  c.strokeRect(X(wert - 1.5), mitte, (lang + 3) * k, h * 0.42);
+  const tr = treffer();
+  for (let i = 0; i <= n; i++) {
+    const x = X(wert + i * teil());
+    const beschr = n === 10 ? i % 5 === 0 : i % 2 === 0;
+    const gruen = modus === "zeigen" && (i === tr || (tr === 0 && i === n));
+    strich(c, x, mitte, x, mitte + h * (beschr ? 0.2 : 0.13), gruen ? GRUEN : DUNKEL, gruen ? 3 : 1.4);
+    if (n === 10 || i % 2 === 0) text(c, String(n === 10 ? i : i / 2), x, mitte + h * 0.29, fs * 0.85, gruen ? GRUEN : DUNKEL);
+  }
+  if (modus === "zeigen") {
+    const x0 = X(wert);
+    c.fillStyle = BLAU; c.beginPath(); c.moveTo(x0, mitte + h * 0.36); c.lineTo(x0 - 7, mitte + h * 0.42); c.lineTo(x0 + 7, mitte + h * 0.42); c.fill();
+  }
+  text(c, "Vergrößerung", w - 8, h * 0.97 - 6, 13, "#6b6f73", "right");
+}
+
+function zeichnen() { zeichneGanz(); zeichneZoom(); }
+
+// ---------- Ziehen ----------
+let zieh = null;
+function mmAus(ev, cv) {
+  const r = cv.getBoundingClientRect(), x = ev.clientX - r.left;
+  if (cv.id === "ganz") return (x - geo.X(0)) / geo.k;
+  return null;
+}
+["ganz", "zoom"].forEach((id) => {
+  const cv = $(id);
+  cv.addEventListener("pointerdown", (ev) => {
+    if (modus === "ablesen") return;
+    cv.setPointerCapture(ev.pointerId);
+    zieh = { id, x: ev.clientX, w: wert };
+    if (id === "ganz") setze(mmAus(ev, cv));
+  });
+  cv.addEventListener("pointermove", (ev) => {
+    if (!zieh || zieh.id !== id) return;
+    if (id === "ganz") setze(mmAus(ev, cv));
+    else setze(zieh.w + (ev.clientX - zieh.x) / zgeo.k);
+  });
+  cv.addEventListener("pointerup", () => { zieh = null; });
+});
+window.addEventListener("keydown", (ev) => {
+  if (modus === "ablesen" || ev.target.tagName === "INPUT") return;
+  if (ev.key === "ArrowRight" || ev.key === "ArrowUp") { setze(wert + 1 / n); ev.preventDefault(); }
+  if (ev.key === "ArrowLeft" || ev.key === "ArrowDown") { setze(wert - 1 / n); ev.preventDefault(); }
+});
+function setze(v) {
+  wert = runde(v);
+  if (modus === "einstellen") { geprueft = false; info(`Stelle <b>${komma(ziel)} mm</b> ein und drücke „Prüfen“.`); }
+  oberflaeche(); zeichnen();
+}
+
+// ---------- Modi ----------
+function info(html, art = "") { const e = $("info"); e.innerHTML = html; e.className = "info " + art; }
+function zufall() { return runde(Math.random() * (n === 10 ? 60 : 90) + 1); }
+function neueAufgabe() {
+  geprueft = false;
+  if (modus === "ablesen") {
+    wert = zufall(); $("feld").value = ""; $("feld").focus({ preventScroll: true });
+    info("Lies den Messwert ab und tippe ihn ein.");
+  } else if (modus === "einstellen") {
+    ziel = zufall(); while (Math.abs(ziel - wert) < 2) ziel = zufall();
+    info(`Stelle <b>${komma(ziel)} mm</b> ein und drücke „Prüfen“.`);
+  }
+  oberflaeche(); zeichnen();
+}
+function erklaerung(v) {
+  const ganz = Math.floor(v + 1e-9), t = Math.round((v - ganz) * n);
+  const nr = n === 10 ? String(t) : komma(t / 2).replace(",00", "").replace(/,50$/, ",5");
+  const strichText = n === 10 ? `Strich <b>${nr}</b> des Nonius` : `Der Noniusstrich bei <b>${nr}</b>`;
+  return `Ganze mm links von der Null: <b>${ganz} mm</b>. ${strichText} trifft genau → <b>${komma(v)} mm</b>.`;
+}
+function pruefen() {
+  if (modus === "ablesen") {
+    const roh = $("feld").value.trim().replace(",", ".");
+    if (roh === "" || isNaN(+roh)) { info("Bitte zuerst eine Zahl eintippen (z. B. 12,8).", "falsch"); return; }
+    const ok = Math.abs(+roh - wert) < 1e-6;
+    info((ok ? "Richtig! " : "Noch nicht. ") + erklaerung(wert), ok ? "ok" : "falsch");
+  } else if (modus === "einstellen") {
+    const ok = Math.abs(ziel - wert) < 1e-6;
+    info(ok ? `Richtig, der Schieber steht auf ${komma(wert)} mm.`
+            : `Der Schieber steht auf ${komma(wert)} mm, gesucht sind ${komma(ziel)} mm. Versuch es noch einmal.`, ok ? "ok" : "falsch");
+  }
+  geprueft = true;
+}
+function oberflaeche() {
+  document.querySelectorAll("[data-modus]").forEach((b) => b.classList.toggle("an", b.dataset.modus === modus));
+  document.querySelectorAll("[data-nonius]").forEach((b) => b.classList.toggle("an", +b.dataset.nonius === n));
+  $("anzeige").hidden = modus !== "zeigen";
+  $("eingabe").hidden = modus !== "ablesen";
+  $("pruefen").hidden = modus === "zeigen";
+  $("neu").hidden = modus === "zeigen";
+  $("wert").textContent = komma(wert) + " mm";
+  if (modus === "zeigen") info(erklaerung(wert));
+}
+document.querySelectorAll("[data-modus]").forEach((b) => b.onclick = () => { modus = b.dataset.modus; neueAufgabe(); });
+document.querySelectorAll("[data-nonius]").forEach((b) => b.onclick = () => {
+  n = +b.dataset.nonius; wert = runde(wert); if (ziel !== null) ziel = runde(ziel); neueAufgabe();
+});
+$("pruefen").onclick = pruefen;
+$("neu").onclick = neueAufgabe;
+$("feld").addEventListener("keydown", (ev) => { if (ev.key === "Enter") pruefen(); });
+window.addEventListener("resize", zeichnen);
+if (modus === "zeigen") { oberflaeche(); zeichnen(); } else neueAufgabe();
+</script>
+</body>
+</html>
